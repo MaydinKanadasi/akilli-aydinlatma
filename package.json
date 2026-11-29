@@ -9,7 +9,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test-vektorleri": "node scripts/test-vektorleri.ts",
-    "chat-deneme": "node scripts/chat-deneme.ts"
+    "chat-deneme": "node scripts/chat-deneme.ts",
+    "luma-degerlendirme": "node --env-file=.env.local scripts/luma-degerlendirme.ts"
   },
   "dependencies": {
     "react": "^19.3.1",
