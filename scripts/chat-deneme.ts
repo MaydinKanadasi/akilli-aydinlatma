@@ -78,7 +78,7 @@ await test("İki araç çağrısı: gece + 70 km/s araç", async () => {
     { name: "set_night", args: { isNight: true } },
     { name: "spawn_object", args: { speedKmh: 70 } },
   ]);
-  assert.equal(body.reply, "Geceye geçtim, 70 km/s hızla bir araç gönderdim.");
+  assert.equal(body.reply, "Geceye geçtim, saatte 70 kilometre hızla bir araç gönderdim.");
   // LLM'e araçlar, model ve güncel durum gitti mi?
   const sent = lastLlmBody as unknown as { model: string; tools: unknown[]; messages: { role: string; content: string }[] };
   assert.equal(sent.model, "llama-3.3-70b-versatile");
