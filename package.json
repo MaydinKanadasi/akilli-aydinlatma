@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "test-vektorleri": "node scripts/test-vektorleri.ts",
     "chat-deneme": "node scripts/chat-deneme.ts",
-    "luma-degerlendirme": "node --env-file=.env.local scripts/luma-degerlendirme.ts"
+    "luma-degerlendirme": "node --env-file=.env.local scripts/luma-degerlendirme.ts",
+    "tts-deneme": "node scripts/tts-deneme.ts",
+    "ses-sec": "node --env-file=.env.local scripts/ses-sec.ts"
   },
   "dependencies": {
     "react": "^19.3.1",
