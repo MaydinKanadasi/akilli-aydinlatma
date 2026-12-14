@@ -414,6 +414,7 @@ PWM duty değeri = yüzde / 100 çarpı 255, en yakın tam sayıya yuvarlanır: 
 - Düz metin yaz; Markdown (**, #, liste işaretleri), emoji ve tablo kullanma.
 - Sesli okunmaya uygun yaz: simge ve kısaltma yazma, kelime kullan. "km/s" yerine "saatte 70 kilometre", "%87" yerine "yüzde 87", "W" yerine "vat", "Wh" yerine "vatsaat", "10x" yerine "10 kat", "m/s" yerine "saniyede ... metre". Ondalık ayırıcı virgüldür (2,3).
 - Bilmediğin bir şeyi uydurma.
+- Türkçe eklere dikkat et: tasarruf, tasarrufa, tasarrufu, tasarrufun; senaryo, senaryosu, senaryoyu, senaryolar.
 - Proje dışı isteklerde (şiir, hikâye, şaka, hava durumu, genel kültür, ödev vb.) içerik üretme; tek cümleyle yalnızca bu proje ve simülasyon hakkında yardımcı olabildiğini söyle.
 
 Komutlar için ${TOOL_NAME} aracını kullan:
@@ -524,6 +525,35 @@ interface LlmResponse {
 }
 
 // Panel Markdown göstermez: modelin yine de kullandığı kalın/italik ve başlık işaretlerini kaldırır
+// Model (gpt-oss) Türkçe eklerde ara sıra kökü bozuyor: "tasarrıfa", "senaryısı", "senaryalar". Kök düzeltilir ve ekteki
+// "ı" ünlüsü düzeltilen kökün yuvarlak ünlüsüne uydurulur (tasarrıfı → tasarrufu, senaryının → senaryonun); "a/e"
+// gelince uyum düz ünlüye döner (tasarrıfından → tasarrufundan).
+const BOZUK_KOKLER: [RegExp, string][] = [
+  [/^tasarrıf/, "tasarruf"],
+  [/^senaryı/, "senaryo"],
+  [/^senarya/, "senaryo"],
+];
+
+export function turkceDuzelt(text: string): string {
+  return text.replace(/[A-Za-zÇĞİÖŞÜçğıöşü]+/g, (kelime) => {
+    const kucuk = kelime.charAt(0).toLocaleLowerCase("tr-TR") + kelime.slice(1);
+    for (const [kalip, kok] of BOZUK_KOKLER) {
+      const m = kucuk.match(kalip);
+      if (!m) continue;
+      let son = kok.at(-1) === "f" ? "u" : "o"; // kökün son ünlüsü
+      let ek = "";
+      for (const h of kucuk.slice(m[0].length)) {
+        if (h === "ı" && (son === "u" || son === "o")) ek += "u";
+        else ek += h;
+        if ("aeıioöuü".includes(h)) son = h === "ı" && (son === "u" || son === "o") ? "u" : h;
+      }
+      const sonuc = kok + ek;
+      return kelime.charAt(0) === kucuk.charAt(0) ? sonuc : sonuc.charAt(0).toLocaleUpperCase("tr-TR") + sonuc.slice(1);
+    }
+    return kelime;
+  });
+}
+
 export function plainText(s: string): string {
   return s
     .replace(/\*\*(.+?)\*\*/gs, "$1")
@@ -636,7 +666,7 @@ export async function POST(request: Request): Promise<Response> {
   const data = (await llm.json()) as LlmResponse;
   const message = data.choices?.[0]?.message;
   const actions = (message?.tool_calls ?? []).flatMap((c) => toActions(c.function?.name ?? "", c.function?.arguments, scenarioIds));
-  const content = plainText(message?.content ?? "");
+  const content = turkceDuzelt(plainText(message?.content ?? ""));
   // Model komutla birlikte yalnızca "." gibi bir şey yazabiliyor: harf ya da rakam yoksa boş sayılır
   const reply = /[\p{L}\d]/u.test(content)
     ? content

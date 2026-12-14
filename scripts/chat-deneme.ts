@@ -1,7 +1,7 @@
 // /api/chat fonksiyonunu sahte bir LLM servisine karşı dener (gerçek anahtar ve ağ kullanılmaz).
 // Çalıştırma: npm run -s chat-deneme
 import assert from "node:assert/strict";
-import { POST, _resetRateLimit, _resetResolvedModel, plainText, type ChatResponse } from "../api/chat.ts";
+import { POST, _resetRateLimit, _resetResolvedModel, plainText, turkceDuzelt, type ChatResponse } from "../api/chat.ts";
 
 process.env.GROQ_API_KEY = "sahte-anahtar";
 delete process.env.LLM_PROVIDER;
@@ -294,6 +294,21 @@ await test("Bağlam yoksa (web) senaryo aracı yok; bilinmeyen ya da Bütün gec
   };
   body = (await (await POST(request({ ...ask("Bütün geceyi başlat"), context: unityContext }))).json()) as ChatResponse;
   assert.deepEqual(body.actions, []);
+});
+
+await test("Türkçe ek hataları düzeltilir (gpt-oss: tasarrıfa, senaryısı, senaryalar)", async () => {
+  const ornekler: [string, string][] = [
+    ["yüzde 16,6 tasarrıfa eşdeğerdir.", "yüzde 16,6 tasarrufa eşdeğerdir."],
+    ["Tasarrıfın nedeni", "Tasarrufun nedeni"],
+    ["tasarrıfı, tasarrıfından", "tasarrufu, tasarrufundan"],
+    ["“Bütün gece” senaryısı başlatılamaz", "“Bütün gece” senaryosu başlatılamaz"],
+    ["senaryalar ve senaryanın, senaryada", "senaryolar ve senaryonun, senaryoda"],
+    ["tasarruf ve senaryosu doğru kalır; ayrıca", "tasarruf ve senaryosu doğru kalır; ayrıca"],
+  ];
+  for (const [girdi, beklenen] of ornekler) assert.equal(turkceDuzelt(girdi), beklenen);
+  llmReply = { choices: [{ message: { content: "Otoyol senaryısında yüzde 16,6 tasarrıfa eşdeğerdir." } }] };
+  const body = (await (await POST(request(ask("tasarruf?")))).json()) as ChatResponse;
+  assert.equal(body.reply, "Otoyol senaryosunda yüzde 16,6 tasarrufa eşdeğerdir.");
 });
 
 await test("Anahtar yoksa 500", async () => {
