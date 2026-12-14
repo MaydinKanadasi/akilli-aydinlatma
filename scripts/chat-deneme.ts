@@ -223,6 +223,79 @@ await test("Markdown işaretleri cevaptan temizlenir", async () => {
   assert.equal(body.reply, "%99,1 tasarruf");
 });
 
+// Unity bağlamı: senaryo sonuçları istemde, startScenario aracı ve start_scenario komutu (Bütün gece başlatılamaz)
+const unityContext = {
+  mode: "senaryo",
+  scenario: { id: "otoyol", name: "Otoyol", sent: 3, total: 10, elapsedSec: 12.5 },
+  scenarioResults: [
+    { id: "geceyarisi", name: "Gece yarısı", cars: 2, pedestrians: 3, carSpeedMinKmh: 40, carSpeedMaxKmh: 60, durationSec: 318, timeScale: 2, smartWh: 16.174, normalWh: 44.148 },
+    { id: "otoyol", name: "Otoyol", cars: 10, pedestrians: 0, carSpeedMinKmh: 90, carSpeedMaxKmh: 130, durationSec: 30, timeScale: 1, smartWh: 3.499, normalWh: 4.197 },
+    { id: "butungece", name: "Bütün gece", cars: 362, pedestrians: 76, carSpeedMinKmh: 35, carSpeedMaxKmh: 70, durationSec: 28800, timeScale: 240, smartWh: 619.872, normalWh: 4000 },
+    { id: "Kötü Kimlik", name: "x", cars: 1, pedestrians: 0, carSpeedMinKmh: 1, carSpeedMaxKmh: 1, durationSec: 1, timeScale: 1, smartWh: 1, normalWh: 2 },
+  ],
+};
+
+await test("Unity bağlamı: senaryo sonuçları istemde, senaryo komutu sırayla ilk", async () => {
+  llmReply = {
+    choices: [
+      {
+        message: {
+          content: "Tasarrufun en düşük olduğu Otoyol senaryosunu başlattım.",
+          tool_calls: [
+            { function: { name: "simulasyonu_ayarla", arguments: '{"isNight":true,"startScenario":"otoyol"}' } },
+          ],
+        },
+      },
+    ],
+  };
+  const body = (await (
+    await POST(request({ ...ask("Tasarrufun en düşük olduğu senaryoyu göster"), context: unityContext }))
+  ).json()) as ChatResponse;
+  assert.deepEqual(body.actions, [
+    { name: "start_scenario", args: { id: "otoyol" } },
+    { name: "set_night", args: { isNight: true } },
+  ]);
+  const sent = lastLlmBody as unknown as {
+    tools: { function: { parameters: { properties: Record<string, { enum?: string[] }> } } }[];
+    messages: { content: string }[];
+  };
+  assert.deepEqual(sent.tools[0].function.parameters.properties.startScenario.enum, ["geceyarisi", "otoyol"]);
+  const sys = sent.messages[0].content;
+  assert.match(sys, /SENARYOLAR \(Unity\)/);
+  assert.match(sys, /"kimlik":"otoyol","ad":"Otoyol","komutlaBaslatilabilir":true,"aracSayisi":10/);
+  assert.match(sys, /"tasarrufYuzde":16\.6/); // sunucu hesaplar: (4,197 − 3,499) / 4,197
+  assert.match(sys, /"tasarrufYuzde":84\.5/);
+  assert.match(sys, /"calisanSenaryo":\{"kimlik":"otoyol"/);
+  assert.doesNotMatch(sys, /Kötü Kimlik/, "geçersiz kimlik atılır");
+});
+
+await test("Komutla gelen \".\" cevabı yerine senaryo ve referans tasarrufu söylenir", async () => {
+  llmReply = {
+    choices: [{ message: { content: ".", tool_calls: [{ function: { name: "simulasyonu_ayarla", arguments: '{"startScenario":"geceyarisi"}' } }] } }],
+  };
+  const body = (await (await POST(request({ ...ask("En çok tasarruf eden senaryoyu başlat"), context: unityContext }))).json()) as ChatResponse;
+  assert.equal(body.reply, "Gece yarısı senaryosunu başlattım; bu senaryoda akıllı sistem yüzde 63,4 tasarruf ediyor.");
+  const sys = (lastLlmBody as unknown as { messages: { content: string }[] }).messages[0].content;
+  assert.match(sys, /"aracBasinaOndenYuzde100Lamba":\[3,4\]/); // 90 km/s → 3, 130 km/s → 4
+});
+
+await test("Bağlam yoksa (web) senaryo aracı yok; bilinmeyen ya da Bütün gece kimliği uygulanmaz", async () => {
+  llmReply = {
+    choices: [{ message: { content: "Tamam.", tool_calls: [{ function: { name: "simulasyonu_ayarla", arguments: '{"startScenario":"otoyol"}' } }] } }],
+  };
+  let body = (await (await POST(request(ask("Otoyolu başlat")))).json()) as ChatResponse;
+  assert.deepEqual(body.actions, []);
+  const sent = lastLlmBody as unknown as { tools: { function: { parameters: { properties: object } } }[]; messages: { content: string }[] };
+  assert.equal("startScenario" in sent.tools[0].function.parameters.properties, false);
+  assert.doesNotMatch(sent.messages[0].content, /SENARYOLAR/);
+
+  llmReply = {
+    choices: [{ message: { content: "Tamam.", tool_calls: [{ function: { name: "simulasyonu_ayarla", arguments: '{"startScenario":"butungece"}' } }] } }],
+  };
+  body = (await (await POST(request({ ...ask("Bütün geceyi başlat"), context: unityContext }))).json()) as ChatResponse;
+  assert.deepEqual(body.actions, []);
+});
+
 await test("Anahtar yoksa 500", async () => {
   const saved = process.env.GROQ_API_KEY;
   delete process.env.GROQ_API_KEY;
