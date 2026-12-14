@@ -676,6 +676,19 @@ export async function POST(request: Request): Promise<Response> {
       llm = await callLlm(model, 0);
       errCode = llm.ok || llm.status === 429 ? "" : await errorCode(llm);
     }
+
+    // Ücretsiz katmanın sınırları model başınadır (gpt-oss-120b: günde 100 istek, dakikada 8000 token; Unity'den gelen
+    // bir istek ~4500 token). Ana model 429 verirse aynı soru bir kez, kendi kotası olan küçük gpt-oss modeline sorulur.
+    // Kalıcı seçilmez: sınır açılınca sonraki istek yine ana modelle gider.
+    if (llm.status === 429) {
+      const list: readonly string[] = provider.fallbackModels;
+      const backup = list[list.indexOf(model) + 1];
+      if (list.includes(model) && backup?.includes("gpt-oss")) {
+        model = backup;
+        llm = await callLlm(model, 0.3);
+        errCode = llm.ok || llm.status === 429 ? "" : await errorCode(llm);
+      }
+    }
   } catch {
     return error("Yapay zekâ servisine ulaşılamadı. Lütfen tekrar deneyin.", 502);
   }

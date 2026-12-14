@@ -325,6 +325,33 @@ await test("2x zaman çarpanı yalnızca Unity bağlamında; istemde grafik böl
   assert.deepEqual(body.actions, [], "web'de 2x yok");
 });
 
+await test("Ana model sınıra takılırsa (429) küçük gpt-oss modeli cevaplar; ikisi de takılırsa 429", async () => {
+  // Önce bu örnekte model gpt-oss-120b'ye çözülsün (varsayılan model hesapta yok)
+  llmQueue = [
+    [404, { error: { code: "model_not_found" } }],
+    [200, { data: [{ id: "openai/gpt-oss-120b" }, { id: "openai/gpt-oss-20b" }] }],
+    [429, { error: { code: "rate_limit_exceeded" } }],
+    [200, { choices: [{ message: { content: "Yedek modelden cevap." } }] }],
+  ];
+  let res = await POST(request(ask("merhaba")));
+  const body = (await res.json()) as ChatResponse;
+  assert.equal(res.status, 200);
+  assert.equal(body.reply, "Yedek modelden cevap.");
+  assert.equal(body.model, "openai/gpt-oss-20b");
+  assert.equal((lastLlmBody as { model: string }).model, "openai/gpt-oss-20b");
+
+  // Sonraki istek yine ana modelle başlar; ikisi de 429 ise kullanıcıya 429
+  llmQueue = [
+    [429, { error: { code: "rate_limit_exceeded" } }],
+    [429, { error: { code: "rate_limit_exceeded" } }],
+  ];
+  _resetRateLimit();
+  llmCalls = 0;
+  res = await POST(request(ask("merhaba")));
+  assert.equal(res.status, 429);
+  assert.equal(llmCalls, 2, "yalnızca bir yedek denemesi");
+});
+
 await test("Anahtar yoksa 500", async () => {
   const saved = process.env.GROQ_API_KEY;
   delete process.env.GROQ_API_KEY;
