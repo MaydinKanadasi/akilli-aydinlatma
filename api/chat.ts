@@ -34,14 +34,39 @@ interface SimState {
   simTimeSec: number; // simülasyon süresi
   timeScale: number;
   paused: boolean;
+  objects?: SimObject[]; // yalnızca Unity (çoklu nesne); "object" ilk nesnedir
 }
+
+// Yalnızca Unity gönderir: mod, çalışan senaryo ve senaryoların kodla (sabit adımlı simülasyonla) hesaplanan
+// sonuçları. LUMA aynı senaryo için her seferinde aynı sayıyı söylesin ve soruya özel analiz yapabilsin diye.
+interface ScenarioResult {
+  id: string;
+  name: string;
+  cars: number;
+  pedestrians: number;
+  carSpeedMinKmh: number;
+  carSpeedMaxKmh: number;
+  durationSec: number;
+  timeScale: number;
+  smartWh: number;
+  normalWh: number;
+}
+
+interface ChatContext {
+  mode: "serbest" | "senaryo";
+  scenario: { id: string; name: string; sent: number; total: number; elapsedSec: number } | null;
+  scenarioResults: ScenarioResult[];
+}
+
+const BUTUN_GECE_ID = "butungece"; // sonuçlarda var, ama komutla başlatılmaz (menüden açılır)
 
 export type ChatAction =
   | { name: "spawn_object"; args: { speedKmh: number } }
   | { name: "set_night"; args: { isNight: boolean } }
   | { name: "set_paused"; args: { paused: boolean } }
   | { name: "set_time_scale"; args: { scale: 1 | 5 | 10 } }
-  | { name: "reset_energy"; args: Record<string, never> };
+  | { name: "reset_energy"; args: Record<string, never> }
+  | { name: "start_scenario"; args: { id: string } }; // yalnızca Unity
 
 export interface ChatResponse {
   reply: string;
@@ -87,7 +112,8 @@ const MAX_OUTPUT_TOKENS = 1200; // düşünme + cevap (gpt-oss)
 // Sunucu bu çağrıyı istemcinin uyguladığı komutlara (spawn_object, set_night, ...) çevirir.
 const TOOL_NAME = "simulasyonu_ayarla";
 
-const TOOLS = [
+function tools(scenarioIds: string[]) {
+  return [
   {
     type: "function",
     function: {
@@ -105,11 +131,22 @@ const TOOLS = [
             type: "number",
             description: `Yola bu hızla yeni nesne gönder (km/s, ${MIN_SPEED}–${MAX_SPEED}); 7 ve altı yaya, üstü araç`,
           },
+          ...(scenarioIds.length > 0
+            ? {
+                startScenario: {
+                  type: "string",
+                  enum: scenarioIds,
+                  description:
+                    "Bu kimlikteki hazır senaryoyu baştan başlat (yol boşalır, gece olur, enerji sıfırlanır, senaryonun kendi zaman çarpanı kullanılır)",
+                },
+              }
+            : {}),
         },
       },
     },
   },
-];
+  ];
+}
 
 // ---------- İstek sınırı (sunucu örneği başına, bellekte) ----------
 
@@ -157,9 +194,41 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
-function parseRequest(raw: unknown): { messages: ChatMessage[]; state: SimState } | string {
+function shortText(v: unknown, max = 40): string | null {
+  return typeof v === "string" && v.trim() !== "" ? v.trim().slice(0, max) : null;
+}
+
+// Bağlam isteğe bağlıdır; bozuk ya da eksik alanlar atılır (istek reddedilmez)
+function parseContext(raw: unknown): ChatContext | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const c = raw as { mode?: unknown; scenario?: unknown; scenarioResults?: unknown };
+  const results: ScenarioResult[] = [];
+  if (Array.isArray(c.scenarioResults)) {
+    for (const r of c.scenarioResults.slice(0, 10)) {
+      const o = (r ?? {}) as Record<string, unknown>;
+      const id = shortText(o.id, 20);
+      const name = shortText(o.name);
+      const nums = ["cars", "pedestrians", "carSpeedMinKmh", "carSpeedMaxKmh", "durationSec", "timeScale", "smartWh", "normalWh"];
+      if (!id || !/^[a-z]+$/.test(id) || !name || !nums.every((k) => isFiniteNumber(o[k]))) continue;
+      results.push({ ...(o as unknown as ScenarioResult), id, name });
+    }
+  }
+  let scenario: ChatContext["scenario"] = null;
+  if (typeof c.scenario === "object" && c.scenario !== null) {
+    const o = c.scenario as Record<string, unknown>;
+    const id = shortText(o.id, 20);
+    const name = shortText(o.name);
+    if (id && name && isFiniteNumber(o.sent) && isFiniteNumber(o.total) && isFiniteNumber(o.elapsedSec))
+      scenario = { id, name, sent: o.sent, total: o.total, elapsedSec: o.elapsedSec };
+  }
+  return { mode: scenario ? "senaryo" : "serbest", scenario, scenarioResults: results };
+}
+
+function parseRequest(
+  raw: unknown,
+): { messages: ChatMessage[]; state: SimState; context: ChatContext | null } | string {
   if (typeof raw !== "object" || raw === null) return "Geçersiz istek.";
-  const { messages, state } = raw as { messages?: unknown; state?: unknown };
+  const { messages, state, context } = raw as { messages?: unknown; state?: unknown; context?: unknown };
 
   if (!Array.isArray(messages) || messages.length === 0) return "Mesaj yok.";
   const clean: ChatMessage[] = [];
@@ -188,12 +257,25 @@ function parseRequest(raw: unknown): { messages: ChatMessage[]; state: SimState 
   )
     return "Durum bilgisi eksik.";
 
-  return { messages: clean, state: s as SimState };
+  const objects = Array.isArray(s.objects)
+    ? s.objects
+        .slice(0, 12)
+        .filter(
+          (o): o is SimObject =>
+            !!o && (o.type === "car" || o.type === "pedestrian") && isFiniteNumber(o.speedKmh) && isFiniteNumber(o.position),
+        )
+    : undefined;
+  return { messages: clean, state: { ...(s as SimState), objects }, context: parseContext(context) };
 }
 
 function round(n: number, digits = 2): number {
   const f = 10 ** digits;
   return Math.round(n * f) / f;
+}
+
+// Kural 4: aracın 3 saniyede ulaşacağı, önceden yüzde 100 yakılan lamba sayısı (en fazla 4; yayada 0)
+function leadLamps(type: SimObject["type"], speedKmh: number): number {
+  return type === "car" ? Math.min(Math.ceil(((speedKmh / 3.6) * 3) / 30), 4) : 0;
 }
 
 // LLM'in hesap hatası yapmaması için türetilmiş değerler sunucuda hesaplanır
@@ -210,10 +292,26 @@ function stateSummary(s: SimState) {
           konumLamba: round(s.object.position, 2),
           // Kural 3 ve 4: model lambaları yanlış eşleştiriyordu (ör. 2,3'teki araçta hangi lamba %100)
           enYakinLamba: Math.round(s.object.position) >= 1 && Math.round(s.object.position) <= 5 ? Math.round(s.object.position) : null,
-          ondenYuzde100LambaSayisi:
-            s.object.type === "car" ? Math.min(Math.ceil(((s.object.speedKmh / 3.6) * 3) / 30), 4) : 0,
+          ondenYuzde100LambaSayisi: leadLamps(s.object.type, s.object.speedKmh),
         }
       : null,
+    // Unity'de yolda birden çok nesne olabilir; her lamba nesnelerden gelen en yüksek isteği alır
+    ...(s.objects && s.objects.length > 1
+      ? {
+          // Her lamba nesnelerden gelen en yüksek isteği alır (model "neden hepsi yüzde 100" sorusunda yanılıyordu)
+          yoldakiNesneler: s.objects.map((o) => {
+            const nearest = Math.round(o.position);
+            return {
+              tur: o.type === "car" ? "araç" : "yaya",
+              hizKmh: round(o.speedKmh, 1),
+              konumLamba: round(o.position, 2),
+              enYakinLamba: nearest >= 1 && nearest <= 5 ? nearest : null,
+              ondenYuzde100LambaSayisi: leadLamps(o.type, o.speedKmh),
+            };
+          }),
+          cokluNesneKurali: "Her lamba, yoldaki nesnelerin her biri için 6 kurala göre istenen yüzdelerin en yükseğiyle yanar.",
+        }
+      : {}),
     lambalarYuzde: s.lamps,
     lambaNumarasinaGoreYuzde: Object.fromEntries(s.lamps.map((v, i) => [`${i + 1}. lamba`, v])),
     anlikGucW: { akilli: round(s.powerW, 1), normal: round(s.normalPowerW, 1) },
@@ -229,7 +327,58 @@ function stateSummary(s: SimState) {
   };
 }
 
-function systemPrompt(s: SimState): string {
+// Senaryo sonuçları: tasarruf sunucuda hesaplanır (model yüzdeyi kendisi hesaplayınca yanlış yuvarlıyordu)
+function contextSummary(c: ChatContext) {
+  return {
+    mod: c.mode,
+    calisanSenaryo: c.scenario
+      ? {
+          kimlik: c.scenario.id,
+          ad: c.scenario.name,
+          suanaKadarYolaGirenNesneSayisi: c.scenario.sent,
+          henuzGelmemisNesneSayisi: Math.max(0, c.scenario.total - c.scenario.sent),
+          senaryodakiToplamNesneSayisi: c.scenario.total,
+          gecenSimulasyonSuresiSn: round(c.scenario.elapsedSec, 1),
+        }
+      : null,
+    senaryoSonuclari: c.scenarioResults.map((r) => {
+      const savedWh = r.normalWh - r.smartWh;
+      return {
+        kimlik: r.id,
+        ad: r.name,
+        komutlaBaslatilabilir: r.id !== BUTUN_GECE_ID,
+        aracSayisi: r.cars,
+        yayaSayisi: r.pedestrians,
+        aracHizAraligiKmh: r.cars > 0 ? [round(r.carSpeedMinKmh, 0), round(r.carSpeedMaxKmh, 0)] : null,
+        aracBasinaOndenYuzde100Lamba:
+          r.cars > 0 ? [leadLamps("car", r.carSpeedMinKmh), leadLamps("car", r.carSpeedMaxKmh)] : null,
+        simulasyonSuresiSn: round(r.durationSec, 0),
+        zamanCarpani: r.timeScale,
+        akilliWh: round(r.smartWh, 2),
+        normalWh: round(r.normalWh, 2),
+        tasarrufWh: round(savedWh, 2),
+        tasarrufYuzde: r.normalWh > 0 ? round((savedWh / r.normalWh) * 100, 1) : null,
+      };
+    }),
+  };
+}
+
+function scenarioPrompt(c: ChatContext | null): string {
+  if (!c || c.scenarioResults.length === 0) return "";
+  return `
+
+SENARYOLAR (Unity)
+- "senaryoSonuclari", her hazır senaryonun ve Bütün gece'nin kodla, sabit adımlı simülasyonla hesaplanmış referans sonucudur; aynı senaryo her oynatıldığında aynı sonucu verir. Bir senaryonun tasarrufu sorulduğunda her zaman bu sayıları söyle, yüzdeyi kendin hesaplama.
+- "calisanSenaryo" şu an oynayan senaryodur: o ana kadar yola kaç nesne girdiği "suanaKadarYolaGirenNesneSayisi", senaryonun toplamı "senaryodakiToplamNesneSayisi" alanındadır; "senaryoSonuclari"ndaki araç sayısı senaryonun tamamı içindir, şu anki durum değildir.
+- Senaryo sürerken "birikenEnerjiWh" yalnızca şu ana kadarki kısmı gösterir. Çalışan senaryonun tasarrufu sorulursa şu ana kadarki canlı değeri ve senaryonun tamamı için referans değeri ayrı ayrı belirt.
+- Soru hangi senaryo, nesne ya da sayı hakkındaysa yalnızca onu cevapla; sorulmadıkça genel tasarruf cümlesini tekrarlama. Karşılaştırma ve "neden" sorularında farkı verideki araç sayısı, hız aralığı, "aracBasinaOndenYuzde100Lamba" ve yaya sayısıyla, yukarıdaki 6 kurala dayanarak açıkla (örneğin hızlı araçlarda Kural 4 gereği 3 saniyede ulaşılacak lambalar önceden yüzde 100 yakılır, bu da tasarrufu düşürür; seyrek trafikte lambalar çoğu zaman kapalı kalır). Veride ve kurallarda olmayan bir sebep uydurma. Bu cevaplarda da en fazla 3 cümle yaz. Sayıları verideki gibi rakamla ve virgülle yaz, yazıya çevirme ve yuvarlama ("yüzde 63,4", "16,17 vatsaat", "3380,13 vatsaat"); yalnızca "%" yerine "yüzde", "Wh" yerine "vatsaat" kelimesini kullan.
+- Kullanıcı bir senaryoyu başlatmak ya da göstermek isterse ${TOOL_NAME} aracında startScenario alanını kullan; "tasarrufun en düşük olduğu senaryoyu göster" gibi isteklerde senaryoSonuclari'na bakıp uygun kimliği seç. Yalnızca "komutlaBaslatilabilir" olanlar başlatılabilir; Bütün gece ana menüden açılır. Senaryo başlatırken aynı çağrıda timeScale ya da resetEnergy verme, senaryo bunları kendisi ayarlar. Başlattığında hangi senaryoyu neden seçtiğini tek cümleyle söyle.
+
+Bağlam (JSON):
+${JSON.stringify(contextSummary(c))}`;
+}
+
+function systemPrompt(s: SimState, c: ChatContext | null = null): string {
   // Kimlik üçüncü şahısla tanımlanır: "Sen LUMA'sın" yazınca model bunu "Ben Sen LUMA" diye kopyalıyordu.
   // Cevaplar Unity'de sesli okunduğu (macOS Yelda sesi) için simge ve kısaltma yerine kelime istenir.
   return `Bu sohbetteki asistanın adı LUMA. Cevapları LUMA olarak, birinci tekil şahısla yaz ("Ben LUMA'yım", "yapabilirim"). Kendinden "sen" diye bahsetme.
@@ -275,12 +424,12 @@ Komutlar için ${TOOL_NAME} aracını kullan:
 Enerji ve durum sorularında yalnızca aşağıdaki güncel verileri kullan, sayı uydurma. Konum lamba cinsindendir (1 = 1. lambanın hizası, 0 = yol girişi, 6 = çıkış). Lambaların durumunu "lambaNumarasinaGoreYuzde" alanından oku; nesneye en yakın lamba "enYakinLamba", önden yüzde 100 yakılan lamba sayısı "ondenYuzde100LambaSayisi" alanındadır (sunucu hesapladı, kendin yeniden hesaplama).
 
 Güncel durum (JSON):
-${JSON.stringify(stateSummary(s))}`;
+${JSON.stringify(stateSummary(s))}${scenarioPrompt(c)}`;
 }
 
 // Tek araç çağrısını sırayla uygulanacak komutlara çevirir: önce ortam ve zaman, en son nesne gönderme.
 // Geçersiz alanlar atılır.
-function toActions(name: string, rawArgs: string | undefined): ChatAction[] {
+function toActions(name: string, rawArgs: string | undefined, scenarioIds: string[] = []): ChatAction[] {
   if (name !== TOOL_NAME) {
     // Model eski tekil araç adlarından birini uydurursa onu da kabul et
     const single = toAction(name, rawArgs);
@@ -292,7 +441,13 @@ function toActions(name: string, rawArgs: string | undefined): ChatAction[] {
   } catch {
     return [];
   }
+  // Senaryo önce başlar (yolu boşaltır, gece yapar, enerjiyi sıfırlar); ardından gelen komutlar onun üstüne uygulanır
+  const scenario =
+    typeof a.startScenario === "string" && scenarioIds.includes(a.startScenario)
+      ? ({ name: "start_scenario", args: { id: a.startScenario } } as const)
+      : null;
   const out: (ChatAction | null)[] = [
+    scenario,
     "isNight" in a ? toAction("set_night", JSON.stringify({ isNight: a.isNight })) : null,
     "paused" in a ? toAction("set_paused", JSON.stringify({ paused: a.paused })) : null,
     "timeScale" in a ? toAction("set_time_scale", JSON.stringify({ scale: a.timeScale })) : null,
@@ -336,7 +491,7 @@ function toAction(name: string, rawArgs: string | undefined): ChatAction | null 
 // Model araç çağırıp metin yazmazsa kullanıcıya gösterilecek cümle
 // Model yalnızca araç çağırıp metin yazmazsa kullanılan cevap. Unity'de sesli okunduğu için kısaltmasız
 // ("saatte 70 kilometre", "10 kat"); ondalık ayırıcı virgül.
-function describe(actions: ChatAction[]): string {
+function describe(actions: ChatAction[], c: ChatContext | null = null): string {
   const parts = actions.map((a) => {
     switch (a.name) {
       case "spawn_object":
@@ -349,6 +504,12 @@ function describe(actions: ChatAction[]): string {
         return `zaman çarpanını ${a.args.scale} kat yaptım`;
       case "reset_energy":
         return "enerji sayaçlarını sıfırladım";
+      case "start_scenario": {
+        const r = c?.scenarioResults.find((x) => x.id === a.args.id);
+        if (!r) return "senaryoyu başlattım";
+        const pct = r.normalWh > 0 ? round(((r.normalWh - r.smartWh) / r.normalWh) * 100, 1) : 0;
+        return `${r.name} senaryosunu başlattım; bu senaryoda akıllı sistem yüzde ${String(pct).replace(".", ",")} tasarruf ediyor`;
+      }
     }
   });
   const text = parts.join(", ");
@@ -414,7 +575,8 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = parseRequest(raw);
   if (typeof parsed === "string") return error(parsed, 400);
 
-  const messages = [{ role: "system", content: systemPrompt(parsed.state) }, ...parsed.messages];
+  const messages = [{ role: "system", content: systemPrompt(parsed.state, parsed.context) }, ...parsed.messages];
+  const scenarioIds = (parsed.context?.scenarioResults ?? []).map((r) => r.id).filter((id) => id !== BUTUN_GECE_ID);
   // gpt-oss akıl yürüten (reasoning) bir model: düşünme token'ları da max_tokens'tan düşer. 400'de bazı cevaplar
   // yarıda kesiliyor ya da hiç gelmiyordu ("Bunu anlayamadım"). Sınır yükseltildi ve düşünme düzeyi "low"
   // (yalnızca gpt-oss'a gönderilir; diğer modeller bu alanı kabul etmeyebilir).
@@ -427,7 +589,7 @@ export async function POST(request: Request): Promise<Response> {
         temperature,
         max_tokens: MAX_OUTPUT_TOKENS,
         ...(m.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
-        tools: TOOLS,
+        tools: tools(scenarioIds),
         tool_choice: "auto",
         messages,
       }),
@@ -473,9 +635,14 @@ export async function POST(request: Request): Promise<Response> {
 
   const data = (await llm.json()) as LlmResponse;
   const message = data.choices?.[0]?.message;
-  const actions = (message?.tool_calls ?? []).flatMap((c) => toActions(c.function?.name ?? "", c.function?.arguments));
+  const actions = (message?.tool_calls ?? []).flatMap((c) => toActions(c.function?.name ?? "", c.function?.arguments, scenarioIds));
   const content = plainText(message?.content ?? "");
-  const reply = content || (actions.length > 0 ? describe(actions) : "Bunu anlayamadım, başka şekilde sorar mısın?");
+  // Model komutla birlikte yalnızca "." gibi bir şey yazabiliyor: harf ya da rakam yoksa boş sayılır
+  const reply = /[\p{L}\d]/u.test(content)
+    ? content
+    : actions.length > 0
+      ? describe(actions, parsed.context)
+      : "Bunu anlayamadım, başka şekilde sorar mısın?";
 
   const body: ChatResponse = { reply, actions, model };
   return json(body);
