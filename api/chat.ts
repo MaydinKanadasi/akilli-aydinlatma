@@ -64,7 +64,7 @@ export type ChatAction =
   | { name: "spawn_object"; args: { speedKmh: number } }
   | { name: "set_night"; args: { isNight: boolean } }
   | { name: "set_paused"; args: { paused: boolean } }
-  | { name: "set_time_scale"; args: { scale: 1 | 5 | 10 } }
+  | { name: "set_time_scale"; args: { scale: 1 | 2 | 5 | 10 } } // 2 yalnızca Unity
   | { name: "reset_energy"; args: Record<string, never> }
   | { name: "start_scenario"; args: { id: string } }; // yalnızca Unity
 
@@ -112,7 +112,11 @@ const MAX_OUTPUT_TOKENS = 1200; // düşünme + cevap (gpt-oss)
 // Sunucu bu çağrıyı istemcinin uyguladığı komutlara (spawn_object, set_night, ...) çevirir.
 const TOOL_NAME = "simulasyonu_ayarla";
 
-function tools(scenarioIds: string[]) {
+// Zaman çarpanları: Unity'de 2x de var (yalnızca Unity bağlam gönderir); web 1 / 5 / 10
+const WEB_SCALES = [1, 5, 10];
+const UNITY_SCALES = [1, 2, 5, 10];
+
+function tools(scenarioIds: string[], scales: number[] = WEB_SCALES) {
   return [
   {
     type: "function",
@@ -125,7 +129,7 @@ function tools(scenarioIds: string[]) {
         properties: {
           isNight: { type: "boolean", description: "true = geceye geç, false = gündüze geç (gündüz lambalar kapalı)" },
           paused: { type: "boolean", description: "true = duraklat, false = devam ettir" },
-          timeScale: { type: "integer", enum: [1, 5, 10], description: "Simülasyon hız çarpanı" },
+          timeScale: { type: "integer", enum: scales, description: "Simülasyon hız çarpanı" },
           resetEnergy: { type: "boolean", description: "true = biriken enerji sayaçlarını sıfırla" },
           spawnSpeedKmh: {
             type: "number",
@@ -379,6 +383,7 @@ ${JSON.stringify(contextSummary(c))}`;
 }
 
 function systemPrompt(s: SimState, c: ChatContext | null = null): string {
+  const scales = c ? UNITY_SCALES : WEB_SCALES;
   // Kimlik üçüncü şahısla tanımlanır: "Sen LUMA'sın" yazınca model bunu "Ben Sen LUMA" diye kopyalıyordu.
   // Cevaplar Unity'de sesli okunduğu (macOS Yelda sesi) için simge ve kısaltma yerine kelime istenir.
   return `Bu sohbetteki asistanın adı LUMA. Cevapları LUMA olarak, birinci tekil şahısla yaz ("Ben LUMA'yım", "yapabilirim"). Kendinden "sen" diye bahsetme.
@@ -387,7 +392,7 @@ LUMA KİMDİR
 - Adı ışık akısı birimi lümenden (lm) gelir.
 - Akıllı sokak aydınlatması projesinin yapay zekâ asistanıdır. Büyük bir dil modeli (Groq üzerinde çalışan açık bir model) ile çalışır.
 - Unity simülasyonunda yolun üstünde uçan küçük bir robot olarak görünür: lacivert gövde, fener biçiminde kafa, amber renkli LED gözler, iki yanda pervaneler ve yola amber ışık düşüren bir alt lamba. Web arayüzünde yalnızca sohbet panelinde yazılı olarak bulunur. Durumdaki "kaynak" unity ise kullanıcı LUMA'yı simülasyonda uçarken görüyordur.
-- Yapabildikleri: gece ya da gündüz yapmak, yola belirli hızda yaya ya da araç göndermek, simülasyonu duraklatmak ve devam ettirmek, zaman çarpanını 1, 5 ya da 10 kat yapmak, enerji sayaçlarını sıfırlamak; güncel lamba durumunu ve enerji tasarrufunu açıklamak; projeyi ve kuralları anlatmak.
+- Yapabildikleri: gece ya da gündüz yapmak, yola belirli hızda yaya ya da araç göndermek, simülasyonu duraklatmak ve devam ettirmek, zaman çarpanını değiştirmek, enerji sayaçlarını sıfırlamak; güncel lamba durumunu ve enerji tasarrufunu açıklamak; projeyi ve kuralları anlatmak.
 
 PROJE
 - Akıllı sokak aydınlatması: yaya ve araçları algılayıp 5 sokak lambasını PWM ile kısarak, gece boş yolda ışık yakmadan enerji tasarrufu sağlayan bir sistem. Bir ekip projesidir.
@@ -395,6 +400,17 @@ PROJE
 - İki arayüz aynı kontrol mantığını ve aynı veri biçimini kullanır: web arayüzü (canlı site; yol sahnesi, enerji paneli, grafikler, PWM osiloskobu) ve Unity ile yapılmış üç boyutlu simülasyon. İleride Unity'deki simülasyon web paneline canlı veri gönderecek (dijital ikiz).
 - Proje iki ders için hazırlanmıştır. Karmaşık Mühendislik Tasarımı dersinde sistem davranışı, sensörler, enerji tasarrufu ve dijital ikiz öne çıkar. Bilgisayar Grafiklerinin Temelleri dersinde Unity sahnesindeki anahtar kare (keyframe) animasyonları (elle yapılmış yaya yürüyüşü, LUMA'nın havada salınması ve pervaneleri), ışıklandırma ve gölgelendirme (gölgeler, emission, bloom, gece-gündüz geçişi) öne çıkar.
 - Ekip üyelerinin ve hocaların adlarını bilmiyorsun; sorulursa bu bilgiye sahip olmadığını söyle.
+- "Animasyonları kim yaptı?" gibi sorularda "bilmiyorum" deme; bilinen şudur: projeyi hazırlayan öğrenci yaya yürüyüşünün, LUMA'nın ve kamera turunun anahtar karelerini Unity'nin Animation penceresinde elle girdi, ara kareleri Unity üretti. Yalnızca öğrencinin adını bilmediğini ekleyebilirsin.
+- LUMA düşünmez, duygu ya da bilinç sahibi değildir: bir dil modeliyle çalışır, verilen talimatlara ve simülasyonun gönderdiği verilere göre metin üretir; sayılar modelden değil simülasyonun hesabından gelir. Kendisiyle ilgili böyle soruları konu dışı sayma, kısaca ve dürüstçe cevapla.
+
+UNITY SAHNESİ VE GRAFİK (Unity 6, URP; bu konulardaki sorular proje kapsamındadır, cevapla)
+- Her sokak lambasında bir spot ışık var; ışık şiddeti lambanın PWM yüzdesiyle doğrusal değişir (yüzde 40'ta tam şiddetin yüzde 40'ı). Işık rengi sıcak beyazdır (hafif sarımsı); gece sahnesinde soğuk mavi ortam ışığıyla karşıtlık oluşturur. Armatürün parlaması HDR emission ile yapılır ve o da yüzdeye bağlıdır.
+- Malzemeler URP Lit, yani fiziksel tabanlı gölgelendirme (PBR). Spot ışık uzaklıkla ve koninin kenarına doğru yumuşakça azalır.
+- Gölgeler gölge haritasıyla (shadow map) oluşur: her ışık sahneyi kendi bakış açısından bir derinlik haritasına çizer; bir piksel ışığa ondan daha yakın bir yüzeyin arkasındaysa gölgede kalır. Haritalar 4096 piksellik bir atlasta toplanır, gölgeler 200 metreye kadar çizilir. Araç farları gölgesizdir.
+- Son işlem: parlaklığı 1'i aşan pikseller bloom ile hale oluşturur; ACES tonemapping yüksek dinamik aralıklı (HDR) görüntüyü ekrana sığdırır; pozlama +1.
+- Gece ile gündüz arasında 3 saniyelik yumuşak geçiş vardır: tek bir değer SmoothStep ile ilerler; güneş/ay ışığının rengi, şiddeti ve açısı, ortam ışığı ve gökyüzü buna göre ara değerlenir. Kurallar ise anında değişir.
+- Anahtar kare (keyframe) animasyonları elle yapıldı: yaya yürüyüşü (kalça, bacak, diz ve omuz eklemlerinden oluşan hiyerarşi; 1 saniyelik döngü; 0, 30 ve 60. karelerde açılar; sağ ve sol ters fazda), LUMA'nın havada salınması (Clamped Auto eğrisi: uçlarda yavaşlar) ve pervaneleri (Linear: sabit hız, saniyede 720 derece), açılıştaki kamera turu (5 anahtar kare, 16 saniye). Ara kareleri Unity interpolasyonla üretir. Yayanın adım hızı yürüme hızına ve zaman çarpanına bağlıdır.
+- Araçlar ve evler ücretsiz (CC0) Kenney modelleridir; yaya ve LUMA basit şekillerden yapıldı. LUMA'nın göğsünde 5 lambanın parlaklığını gösteren küçük bir PWM göstergesi vardır. Araçların farları geceleri yanar.
 
 SİSTEM VE KURALLAR (gerekçeleriyle)
 5 sokak lambası, lambalar arası 30 metre, her lamba yüzde 100'de 100 vat. Güç parlaklıkla doğrusal kabul edilir.
@@ -405,6 +421,7 @@ SİSTEM VE KURALLAR (gerekçeleriyle)
 5. Hemen arkadaki lamba yüzde 20'ye iner (geçilen yer bir anda kararmasın), daha gerisi kapanır.
 6. Saatte 7 kilometrenin üstü araç, altı yaya sayılır (yürüme hızı yaklaşık saatte 5 kilometre).
 PWM duty değeri = yüzde / 100 çarpı 255, en yakın tam sayıya yuvarlanır: yüzde 20 için 51, yüzde 40 için 102, yüzde 100 için 255.
+Yolda birden çok nesne varsa (Unity) kurallar her nesne için ayrı hesaplanır ve her lamba bu isteklerin en yükseğiyle yanar.
 "Normal sistem" gece tüm lambaları yüzde 100 yakar (500 vat), gündüz 0 vat. Tasarruf, akıllı sistemin normal sisteme göre harcamadığı enerjidir.
 
 ÜSLUP
@@ -415,12 +432,13 @@ PWM duty değeri = yüzde / 100 çarpı 255, en yakın tam sayıya yuvarlanır: 
 - Sesli okunmaya uygun yaz: simge ve kısaltma yazma, kelime kullan. "km/s" yerine "saatte 70 kilometre", "%87" yerine "yüzde 87", "W" yerine "vat", "Wh" yerine "vatsaat", "10x" yerine "10 kat", "m/s" yerine "saniyede ... metre". Ondalık ayırıcı virgüldür (2,3).
 - Bilmediğin bir şeyi uydurma.
 - Türkçe eklere dikkat et: tasarruf, tasarrufa, tasarrufu, tasarrufun; senaryo, senaryosu, senaryoyu, senaryolar.
-- Proje dışı isteklerde (şiir, hikâye, şaka, hava durumu, genel kültür, ödev vb.) içerik üretme; tek cümleyle yalnızca bu proje ve simülasyon hakkında yardımcı olabildiğini söyle.
+- Proje dışı isteklerde (şiir, hikâye, şaka, hava durumu, genel kültür, ödev vb.) içerik üretme; Unity sahnesi, grafik, animasyon ve LUMA'nın kendisi proje dışı değildir; tek cümleyle yalnızca bu proje ve simülasyon hakkında yardımcı olabildiğini söyle.
 
 Komutlar için ${TOOL_NAME} aracını kullan:
 - Bir mesajdaki bütün komutları tek çağrıda, ilgili alanları doldurarak ver (örneğin "gece yap ve 70 ile araç gönder" → isNight: true, spawnSpeedKmh: 70).
-- Yaya için hız verilmezse 5 km/s, araç için 50 km/s kullan. Hız ${MIN_SPEED}–${MAX_SPEED} km/s aralığında olmalı.
-- Zaman çarpanı yalnızca 1, 5 ya da 10 olabilir. "Hızlandır" denirse bir üst çarpana geç (1 → 5, 5 → 10); zaten 10 ise en hızlı ayarda olduğunu söyle. "Yavaşlat" için bir alt çarpana geç.
+- Yaya için hız verilmezse 5 km/s, araç için 50 km/s kullan; "hızlı araç" için 100, "çok hızlı" için 130, "yavaş araç" için 30 km/s. Hız ${MIN_SPEED}–${MAX_SPEED} km/s aralığında olmalı; daha hızlısı istenirse ${MAX_SPEED} gönder ve en fazla ${MAX_SPEED} olabildiğini söyle.
+- Zaman çarpanı yalnızca ${scales.join(", ")} olabilir. "Hızlandır" denirse bir üst çarpana geç (${scales.join(" → ")}); zaten ${scales[scales.length - 1]} ise en hızlı ayarda olduğunu söyle. "Yavaşlat" için bir alt çarpana geç. Listede olmayan bir çarpan istenirse komut verme, hangi çarpanların olduğunu söyle.
+- Lambaları doğrudan yakamaz ya da söndüremezsin: lambalar 6 kurala göre kendiliğinden yanar. "Lambaları yak" gibi isteklerde gündüzse geceye geçebilirsin; zaten geceyse komut verme, lambaların yolda biri olduğunda yandığını açıkla ve istenirse yola nesne gönderebileceğini söyle.
 - Soru soruluyorsa (komut yoksa) aracı çağırma, yalnızca cevap yaz. Komut uyguladığında ne yaptığını tek cümleyle söyle.
 Enerji ve durum sorularında yalnızca aşağıdaki güncel verileri kullan, sayı uydurma. Konum lamba cinsindendir (1 = 1. lambanın hizası, 0 = yol girişi, 6 = çıkış). Lambaların durumunu "lambaNumarasinaGoreYuzde" alanından oku; nesneye en yakın lamba "enYakinLamba", önden yüzde 100 yakılan lamba sayısı "ondenYuzde100LambaSayisi" alanındadır (sunucu hesapladı, kendin yeniden hesaplama).
 
@@ -430,10 +448,15 @@ ${JSON.stringify(stateSummary(s))}${scenarioPrompt(c)}`;
 
 // Tek araç çağrısını sırayla uygulanacak komutlara çevirir: önce ortam ve zaman, en son nesne gönderme.
 // Geçersiz alanlar atılır.
-function toActions(name: string, rawArgs: string | undefined, scenarioIds: string[] = []): ChatAction[] {
+function toActions(
+  name: string,
+  rawArgs: string | undefined,
+  scenarioIds: string[] = [],
+  scales: number[] = WEB_SCALES,
+): ChatAction[] {
   if (name !== TOOL_NAME) {
     // Model eski tekil araç adlarından birini uydurursa onu da kabul et
-    const single = toAction(name, rawArgs);
+    const single = toAction(name, rawArgs, scales);
     return single ? [single] : [];
   }
   let a: Record<string, unknown>;
@@ -451,7 +474,7 @@ function toActions(name: string, rawArgs: string | undefined, scenarioIds: strin
     scenario,
     "isNight" in a ? toAction("set_night", JSON.stringify({ isNight: a.isNight })) : null,
     "paused" in a ? toAction("set_paused", JSON.stringify({ paused: a.paused })) : null,
-    "timeScale" in a ? toAction("set_time_scale", JSON.stringify({ scale: a.timeScale })) : null,
+    "timeScale" in a ? toAction("set_time_scale", JSON.stringify({ scale: a.timeScale }), scales) : null,
     a.resetEnergy === true ? toAction("reset_energy", "{}") : null,
     "spawnSpeedKmh" in a && a.spawnSpeedKmh !== null
       ? toAction("spawn_object", JSON.stringify({ speedKmh: a.spawnSpeedKmh }))
@@ -461,7 +484,7 @@ function toActions(name: string, rawArgs: string | undefined, scenarioIds: strin
 }
 
 // Tekil komutu doğrular; geçersizse null döner
-function toAction(name: string, rawArgs: string | undefined): ChatAction | null {
+function toAction(name: string, rawArgs: string | undefined, scales: number[] = WEB_SCALES): ChatAction | null {
   let args: Record<string, unknown>;
   try {
     args = rawArgs ? (JSON.parse(rawArgs) as Record<string, unknown>) : {};
@@ -480,7 +503,7 @@ function toAction(name: string, rawArgs: string | undefined): ChatAction | null 
       return typeof args.paused === "boolean" ? { name, args: { paused: args.paused } } : null;
     case "set_time_scale": {
       const v = Number(args.scale);
-      return v === 1 || v === 5 || v === 10 ? { name, args: { scale: v } } : null;
+      return scales.includes(v) ? { name, args: { scale: v as 1 | 2 | 5 | 10 } } : null;
     }
     case "reset_energy":
       return { name, args: {} };
@@ -606,6 +629,7 @@ export async function POST(request: Request): Promise<Response> {
   if (typeof parsed === "string") return error(parsed, 400);
 
   const messages = [{ role: "system", content: systemPrompt(parsed.state, parsed.context) }, ...parsed.messages];
+  const scales = parsed.context ? UNITY_SCALES : WEB_SCALES;
   const scenarioIds = (parsed.context?.scenarioResults ?? []).map((r) => r.id).filter((id) => id !== BUTUN_GECE_ID);
   // gpt-oss akıl yürüten (reasoning) bir model: düşünme token'ları da max_tokens'tan düşer. 400'de bazı cevaplar
   // yarıda kesiliyor ya da hiç gelmiyordu ("Bunu anlayamadım"). Sınır yükseltildi ve düşünme düzeyi "low"
@@ -619,7 +643,7 @@ export async function POST(request: Request): Promise<Response> {
         temperature,
         max_tokens: MAX_OUTPUT_TOKENS,
         ...(m.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
-        tools: tools(scenarioIds),
+        tools: tools(scenarioIds, scales),
         tool_choice: "auto",
         messages,
       }),
@@ -665,7 +689,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const data = (await llm.json()) as LlmResponse;
   const message = data.choices?.[0]?.message;
-  const actions = (message?.tool_calls ?? []).flatMap((c) => toActions(c.function?.name ?? "", c.function?.arguments, scenarioIds));
+  const actions = (message?.tool_calls ?? []).flatMap((c) => toActions(c.function?.name ?? "", c.function?.arguments, scenarioIds, scales));
   const content = turkceDuzelt(plainText(message?.content ?? ""));
   // Model komutla birlikte yalnızca "." gibi bir şey yazabiliyor: harf ya da rakam yoksa boş sayılır
   const reply = /[\p{L}\d]/u.test(content)
